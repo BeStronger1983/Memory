@@ -1,0 +1,10 @@
+[submodule "reference/openclaw"]
+	path = reference/openclaw
+	url = git@github.com:openclaw/openclaw.git
+	branch = main
+	ignore = all
+[submodule "reference/Fairy"]
+	path = reference/Fairy
+	url = git@github.com:BeStronger1983/Fairy.git
+	branch = main
+	ignore = all
