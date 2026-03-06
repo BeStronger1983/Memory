@@ -39,8 +39,8 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 | S2 | 四類 session connectors + normalized events | 啟動同步 | S1 |
 | S3 | distillation、durable memory、reinforcement | 啟動同步 / 明確記憶寫入 | S2 |
 | S4 | retrieval、ranking、`search/get` | 跨 Agent 查詢 | S3 |
-| S5 | `write/update/forget`、staged forgetting | 明確寫入 / 遺忘治理 | S4 |
-| S6 | `doctor/reindex/resync/export/status` | 修復 / 維運 | S5 |
+| S5 | `write/update/forget`、status core、staged forgetting | 明確寫入 / 遺忘治理 | S4 |
+| S6 | `doctor/reindex/resync/export/status` CLI | 修復 / 維運 | S5 |
 | S7 | MCP tools 與薄提示整合 | 跨 Agent 讀寫 | S5 |
 | S8 | Fairy / Telegram capture & recall | Fairy 正式接入 | S5 |
 | S9 | 全流程驗證、效能與安全 hardening | MVP 驗收 | S6, S7, S8 |
@@ -232,29 +232,33 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 ### RED
 
-- [ ] `S5-RED-01 [P]` 建立 `tests/integration/memory/write-memory.test.ts`：驗證 `memory.write` 會建立 durable item、保留 provenance，並支援 `fact / preference / decision / todo / bookmark / attachment`。
+- [ ] `S5-RED-01 [P]` 建立 `tests/integration/memory/write-memory.test.ts`：驗證 `memory.write` 會建立 durable item、保留 provenance，並支援 `fact / preference / decision / todo / bookmark / attachment / episode / resolution`。
 - [ ] `S5-RED-02` 建立 `tests/integration/memory/capture-link-todo.test.ts`：驗證 `memory.capture_link` 與 `memory.capture_todo` 會依 canonical key 強化或更新既有 item。
 - [ ] `S5-RED-03 [P]` 建立 `tests/integration/memory/correction-supersede.test.ts`：驗證更正舊記憶時會建立新 item、寫入 `memory_edges.relation='supersedes'`，且舊 item 退出預設搜尋。
 - [ ] `S5-RED-04` 建立 `tests/integration/memory/forget.test.ts`：驗證 `memory.forget` 為 soft delete / hidden，不在預設 `search` 出現，但仍保留 audit/provenance。
-- [ ] `S5-RED-05 [P]` 建立 `tests/integration/lifecycle/staged-forgetting.test.ts`：驗證 `active -> cooling -> archived` 流程，以及 `pinned`、`decision`、`preference`、未完成 `todo` 不自動 hard delete。
+- [ ] `S5-RED-05 [P]` 建立 `tests/integration/lifecycle/staged-forgetting.test.ts`：驗證 `active -> cooling -> archived` 流程，以及 `pinned`、`decision`、`preference`、未完成 `todo` 不自動 hard delete，且 sweep 由 sync / full resync 明確觸發，不依賴 background daemon。
+- [ ] `S5-RED-06` 建立 `tests/integration/status/status-summary.test.ts`：驗證 shared `StatusService` 會回報最近 sync、schema/parser version、quarantine 摘要與最近一次 lifecycle sweep 統計，供 CLI / MCP 共用。
 
 ### GREEN
 
-- [ ] `S5-GREEN-01 [P]` 在 `src/core/memory/write-service.ts` 實作 `writeMemory`、`captureLink`、`captureTodo` 的共用 pipeline。
+- [ ] `S5-GREEN-01 [P]` 在 `src/core/memory/write-service.ts` 實作 `writeMemory`、`captureLink`、`captureTodo` 的共用 pipeline，讓 `episode` / `resolution` 也能走同一條 durable write 流程。
 - [ ] `S5-GREEN-02` 在 `src/core/memory/edges.ts` 實作 `supersedes`、`duplicates`、`related_to` 邊關係與 default-search visibility rules。
-- [ ] `S5-GREEN-03 [P]` 在 `src/core/lifecycle/` 實作 forget、archive、retention scoring、state transition 與 tombstone metadata。
+- [ ] `S5-GREEN-03 [P]` 在 `src/core/lifecycle/` 實作 forget、archive、retention scoring、state transition、tombstone metadata 與 `LifecycleSweepService`，並接到 sync / full resync 的明確觸發點。
 - [ ] `S5-GREEN-04` 更新 recall/reinforcement metadata（`last_seen_at`、`last_recalled_at`、`reinforcement_count`）並串回 retrieval ranking。
+- [ ] `S5-GREEN-05` 在 `src/core/status/` 實作 shared `StatusService`，統一提供 sync / index / migration / quarantine / lifecycle sweep 摘要。
 
 ### HARDEN
 
 - [ ] `S5-HARDEN-01` 抽出 retention policy configuration 與 dry-run mode，避免生命週期規則散落在 command / adapter。
 - [ ] `S5-HARDEN-02` 補上 lifecycle audit summary，讓後續 `doctor/status/export` 可讀出狀態變化原因。
+- [ ] `S5-HARDEN-03` 確保 `StatusService` 與 `LifecycleSweepService` 被 CLI / MCP / Fairy 共用，不在 adapter 層重複計算。
 
 ### 完成條件
 
 - 顯式寫入、重複寫入、更正、forget 都有一致的核心流程。
 - default search 不會回傳已 forget 或已 superseded 的項目。
-- staged forgetting 已可執行且保護重要記憶。
+- staged forgetting 已有明確觸發路徑且保護重要記憶。
+- CLI / MCP 都能讀取同一份 status 摘要，而不是各自重算。
 
 ---
 
@@ -276,7 +280,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S6-GREEN-01` 在 `src/cli/` 實作維運命令入口與參數解析。
 - [ ] `S6-GREEN-02 [P]` 在 `src/core/repair/` 實作 `doctor`、`reindex`、`resync --full`、quarantine retry flow。
-- [ ] `S6-GREEN-03 [P]` 在 `src/core/export/` 實作 JSONL / Markdown export 與 `status` summary service。
+- [ ] `S6-GREEN-03 [P]` 在 `src/core/export/` 實作 JSONL / Markdown export，並在 CLI 層接上 `memory status`；狀態摘要邏輯必須重用 `src/core/status/`。
 - [ ] `S6-GREEN-04` 實作 destructive 操作前的 backup、repair logs 與 fault summary。
 
 ### HARDEN
@@ -307,7 +311,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 ### GREEN
 
 - [ ] `S7-GREEN-01` 在 `src/adapters/mcp/` 實作 stdio MCP server 與 tool registration。
-- [ ] `S7-GREEN-02 [P]` 將 `search/get/write/capture_link/capture_todo/forget/status/sync` 逐一接到 core services。
+- [ ] `S7-GREEN-02 [P]` 將 `search/get/write/capture_link/capture_todo/forget/status/sync` 逐一接到 core services，其中 `status` 必須重用 shared `StatusService`。
 - [ ] `S7-GREEN-03 [P]` 實作 input validation、output shaping、structured error mapping 與 startup sync hook。
 - [ ] `S7-GREEN-04` 更新薄提示層（`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / custom instructions templates）：只保留「先 `memory.search` 再回答歷史脈絡」與「明確記住時呼叫寫入工具」兩類規則，不把 schema/ranking/storage 細節塞進 prompt。
 
@@ -340,7 +344,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 ### GREEN
 
 - [ ] `S8-GREEN-01` 在 `src/adapters/fairy/` 實作 capture router，讓 Telegram 訊息先經分類，再決定是否交給一般對話層。
-- [ ] `S8-GREEN-02 [P]` 實作 text → durable write / episode、link → bookmark、todo → structured todo 的映射。
+- [ ] `S8-GREEN-02 [P]` 實作 text → `fact / preference / decision / episode / resolution`、link → bookmark、todo → structured todo 的映射。
 - [ ] `S8-GREEN-03 [P]` 實作 image / document → `attachment ref + caption + metadata` 的 MVP 寫法（不做 OCR / vision enrichment）。
 - [ ] `S8-GREEN-04` 實作 Telegram provenance（`chat_id`、`message_id`、`file_id`、`caption`、`metadata_json`）與 shared core library 接線，禁止 Fairy 維護私有記憶庫。
 - [ ] `S8-GREEN-05 [P]` 實作簡短 acknowledgment / recall response template：預設回卡片摘要，必要時再展開細節。
@@ -366,7 +370,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 ### RED
 
-- [ ] `S9-RED-01 [P]` 建立 `tests/e2e/full-workflow/full-system.test.ts`：完整覆蓋 `startup sync → distill → search → get → write → correct → forget → Fairy capture → doctor/reindex/export`。
+- [ ] `S9-RED-01 [P]` 建立 `tests/e2e/full-workflow/full-system.test.ts`：完整覆蓋 `startup sync → lifecycle sweep → distill → search → get → write → correct → forget → status → Fairy capture → doctor/reindex/export`。
 - [ ] `S9-RED-02 [P]` 建立 `tests/integration/perf/mvp-metrics.test.ts`：驗證 fixture 規模下的 startup sync latency、`search/get` latency、token budget、duplicate suppression rate、Fairy capture success rate。
 - [ ] `S9-RED-03 [P]` 建立 `tests/integration/security/safety-guards.test.ts`：驗證 secrets masking、hostile URL 不自動抓全文、hallucinated assistant output 不自動升格 durable fact。
 

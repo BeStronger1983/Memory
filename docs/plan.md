@@ -315,7 +315,7 @@ fallback 只對小候選集的 `title`、`summary`、`tags`、`canonical_uri` �
 
 ### 7.1 寫入流程
 所有 durable write 都走同一條 core pipeline：
-1. 接收 `write` / `capture_link` / `capture_todo` / Fairy capture 請求。
+1. 接收 `write` / `capture_link` / `capture_todo` / Fairy capture 請求；其中 `write` 至少支援 `fact`、`preference`、`decision`、`todo`、`bookmark`、`attachment`、`episode`、`resolution`。
 2. 正規化文字、URL、scope、tags、時間與來源資訊。
 3. 產生 `canonical_key`。
 4. 查找既有 active item：若命中則 reinforcement；否則建立新 item。
@@ -323,10 +323,13 @@ fallback 只對小候選集的 `title`、`summary`、`tags`、`canonical_uri` �
 6. 更新 FTS、cluster 與 lifecycle metadata。
 
 ### 7.2 `canonical_key` 策略
+- `fact`：以 normalized subject + canonical claim + scope 為主鍵；只有高信心且正規化後完全相同時才自動 reinforcement。
 - `bookmark`：以 canonical URL 為主鍵，附帶 note 與 tags。
 - `todo`：以 normalized text + scope 為主鍵；若狀態更新，直接更新同一 item。
 - `preference`：以 subject + normalized value 為主鍵。
 - `decision`：以 topic / subject 為主鍵，必要時用 `supersedes` 建版本鏈。
+- `episode`：以來源 thread/session + normalized summary + time bucket 為主鍵，採保守 reinforcement，避免把不同事件誤合併。
+- `resolution`：以 issue/topic + normalized outcome 為主鍵；若是同題新結論，優先走 `supersedes` 或 `related_to`。
 - `attachment`：以平台 attachment ref + caption hash 為主鍵。
 
 ### 7.3 更正與 supersede
@@ -351,6 +354,12 @@ active -> cooling -> archived -> compacted -> deleted
 - `episode`、低價值 `bookmark`、無 note 的 attachment ref 半衰期最短。
 - 先降權與封存，只有在 export / compact 後才考慮 hard delete。
 
+執行路徑：
+- MVP 不依賴 background daemon；`LifecycleSweepService` 由 `memory.sync`、`memory resync --full` 成功後明確觸發。
+- 顯式 `write` / `correct` / `forget` 只更新被觸及項目的 retention metadata，不做全庫掃描。
+- `memory doctor` 必須能以 dry-run 方式回報 retention candidates；`memory.status` 則回報最近一次 sweep 的摘要。
+- `compacted -> deleted` 只在 operator 完成 backup / export 後走明確 maintenance flow，不做自動硬刪除。
+
 ## 8. Agent 整合策略
 
 ### 8.1 MCP 為主要整合面
@@ -366,6 +375,8 @@ MVP 提供最小且穩定的 MCP tool surface：
 | `memory.capture_todo` | 儲存待辦 | 回 todo 狀態與 id |
 | `memory.forget` | 隱藏或遺忘記憶 | 回 lifecycle 變更結果 |
 | `memory.status` | 查健康與最近同步狀態 | 回 sync / index / migration 摘要 |
+
+所有 adapter 共用同一個 core `StatusService`；CLI `memory status` 與 MCP `memory.status` 只做 I/O 轉譯，不各自重算狀態摘要。
 
 ### 8.2 啟動同步策略
 - `memory-mcp` 啟動時先跑一次 `syncIfNeeded()`。
@@ -417,10 +428,11 @@ MVP 至少提供：
 - `memory resync --full`
 - `memory doctor`
 - `memory export --format jsonl|md`
+- `memory status`
 
 ### 10.2 可觀測資料
 - `sync_runs` 記錄每次同步的來源數、變更數、寫入數、錯誤數、耗時。
-- `memory.status` 讀取最近一次 sync 狀態、schema version、parser version 與 quarantine 摘要。
+- `StatusService` 彙整最近一次 sync 狀態、schema version、parser version、quarantine 摘要與最近一次 lifecycle sweep 統計，供 CLI / MCP 共用。
 - `logs/` 保留人類可讀的錯誤與 repair trace，但 canonical state 仍在 DB。
 
 ### 10.3 Migration 與 reparse
@@ -466,7 +478,8 @@ fixture 應盡量接近真實格式，但先去識別化；之後 parser 回歸�
 | Incremental sync | 同一批來源重跑不得重複 ingest；parser version bump 會觸發重跑 | `source_objects` manifest、cursor、`sync_runs` | 抽出 connector registry 與共用 ingest helpers | dedup 正確、無變更時快速返回 |
 | Distill / dedup | 明確記憶意圖可變 memory item；一般閒聊不進 durable memory | deterministic distiller、canonical key、reinforcement | 將判斷規則整理成可測的 policy modules | 記得該記的，不記不該記的 |
 | Retrieval / ranking | Top-5 內要能找到目標記憶；預設結果不含 archived | FTS5 query、metadata ranking、cluster dedup | 調整 scoring constants 與 card formatter | Top-5 命中率與 token 預算達標 |
-| Write / correct / forget | 重複寫入強化舊 item；更正建立 supersede；forget 後不再預設召回 | write pipeline、edges、state transition | 將 write 與 lifecycle 拆成 application services | update/forget 流程可追溯 |
+| Write / correct / forget | 重複寫入強化舊 item；`episode` / `resolution` 可直接寫入；forget 後不再預設召回 | write pipeline、edges、state transition、shared `StatusService` | 將 write 與 lifecycle 拆成 application services | update/forget 流程可追溯 |
+| Lifecycle sweep | sync / full resync 後會明確執行 staged forgetting；`doctor` 可先 dry-run | `LifecycleSweepService`、retention scoring、retention report | 收斂 dry-run / apply 路徑與 audit summary | 不靠 daemon 也能執行淡化 / 封存 |
 | Fairy / Telegram | text/link/todo/image 能進 shared core；一般聊天不進 durable memory | capture router、Telegram mapping、attachment refs | 將 Fairy I/O 與 core service 解耦 | Telegram 與 CLI 查到同一份記憶 |
 | Repair / reindex | FTS 重建後結果一致；壞檔可 quarantine 並重試 | `doctor`、`reindex`、`resync --full` | 整理修復報表與錯誤分類 | 局部失敗可自救，不需手工修 DB |
 
@@ -486,7 +499,7 @@ fixture 應盡量接近真實格式，但先去識別化；之後 parser 回歸�
 | S2 | 四類 session connectors + `raw_records` + `normalized_events` | 四類來源都可進 raw / normalized 層 |
 | S3 | distiller、durable memory write、reinforcement、evidence linking | memory_items 可從 normalized events 正確提升，不含 transcript 污染 |
 | S4 | retrieval、ranking、FTS5、`search/get` 兩段式 | 可查詢 durable memory，token budget 受控 |
-| S5 | `write/update/forget`、correction、supersede、staged forgetting | 顯式寫入、更正、遺忘可用且可追溯 |
+| S5 | `write/update/forget`、correction、supersede、status core、staged forgetting | 顯式寫入、更正、遺忘可用且可追溯 |
 | S6 | `doctor/reindex/resync/export/status` 維運命令 | operator 可用 CLI 檢查、修復、匯出 |
 | S7 | MCP server 與跨 Agent 薄提示整合 | CLI agents 能透過 MCP tools 讀寫共享記憶 |
 | S8 | Fairy / Telegram capture 與 recall | Fairy 可正式寫入與找回共享記憶 |
