@@ -194,9 +194,9 @@
 ## 8. 假設與邊界條件
 
 - 預設第一版以**單一使用者、單一機器、單一專案**為主要使用情境。
-- 假設 Fairy 能與共享記憶核心部署在可共用同一記憶庫的環境中。
+- 假設 Fairy 能與共享記憶核心部署在可共用同一記憶庫、且可直接存取本專案 `.memory/memory.db` 的環境中。
 - 假設支援 Agent 的 session 格式未來仍會變動，因此記憶系統必須容許重新處理與修復。
-- MVP 的圖片附件先只保存平台引用、caption 與必要 metadata；附件二進位下載 / 落地保存延後處理。
+- MVP 的圖片附件先只保存平台引用、caption 與必要 metadata；若無 caption，仍需保存為可追溯 attachment，但僅保證能用來源 / 時間 / metadata 找回。附件二進位下載 / 落地保存延後處理。
 - MVP 必須提供 export 能力；即使提供 Markdown 匯出，也只作為人類可讀輸出，不得成為 canonical source。
 - 對特定連結的 metadata / preview fetch 僅能按需啟用；MVP 不預設抓取整頁全文。
 - 資料靜態加密與金鑰管理不屬於 MVP 必要條件，可在後續 phase 再評估。

@@ -27,7 +27,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 ```
 
 - `S2` 內各 connector 任務可平行。
-- `S6`（維運命令）、`S7`（MCP）、`S8`（Fairy）在 `S5` 完成後可平行。
+- `S6`（維運命令）與 `S7`（MCP）在 `S5` 完成後可平行；`S8` 的 capture 核心工作也可啟動，但 `S8-RED-02` 這類 CLI/MCP roundtrip 驗證需等待 `S7` 的 `search/get` surface 可用。
 - `S9` 只能在 MVP 功能面都已綠燈後進行。
 
 ### 1.4 MVP 切片總覽
@@ -57,8 +57,8 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S0-RED-01` 建立 `tests/integration/db/bootstrap.test.ts`：驗證空專案第一次啟動時會建立 `.memory/memory.db`，並啟用 WAL、foreign keys、busy timeout、`schema_migrations`。
 - [ ] `S0-RED-02` 建立 `tests/integration/db/migrations.test.ts`：驗證 migration runner 可重跑且不破壞既有資料。
-- [ ] `S0-RED-03 [P]` 建立 `tests/contract/mcp/*.test.ts`：先鎖定 8 個 MCP tools 的 request/response schema（`memory.sync`、`memory.search`、`memory.get`、`memory.write`、`memory.capture_link`、`memory.capture_todo`、`memory.forget`、`memory.status`）。
-- [ ] `S0-RED-04 [P]` 建立 `tests/contract/fairy/capture-payload.test.ts`：先鎖定 Telegram `text / link / todo / image / general chat` 的 capture payload contract 與分類結果。
+- [ ] `S0-RED-03 [P]` 建立 `tests/contract/mcp/*.test.ts`：依 `docs/plan.md` 的最小 contract anchor，先鎖定 8 個 MCP tools 的 request/response schema（`memory.sync`、`memory.search`、`memory.get`、`memory.write`、`memory.capture_link`、`memory.capture_todo`、`memory.forget`、`memory.status`）。
+- [ ] `S0-RED-04 [P]` 建立 `tests/contract/fairy/capture-payload.test.ts`：依 `docs/plan.md` 的 Telegram payload anchor，先鎖定 `text / link / todo / image / general chat` 的 capture payload contract 與分類結果。
 - [ ] `S0-RED-05 [P]` 建立 `tests/fixtures/smoke.test.ts`：驗證 `copilot / gemini / claude / codex / telegram` fixtures 皆可載入，且匿名化後仍保留必要欄位。
 
 ### GREEN
@@ -123,10 +123,10 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 ### RED
 
-- [ ] `S2-RED-01 [P]` 建立 `tests/integration/connectors/claude-jsonl.test.ts`：驗證 `projects/{encoded-project-path}/*.jsonl`（每 session 一個 UUID.jsonl）/ `history.jsonl` 可 ingest 成 `raw_records` 與 `normalized_events`。
-- [ ] `S2-RED-02 [P]` 建立 `tests/integration/connectors/codex-jsonl.test.ts`：驗證 `history.jsonl`（單一檔案，含所有 session 記錄）可 ingest。
+- [ ] `S2-RED-01 [P]` 建立 `tests/integration/connectors/claude-jsonl.test.ts`：驗證 `projects/**/*.jsonl` / `history.jsonl` 可 ingest 成 `raw_records` 與 `normalized_events`。
+- [ ] `S2-RED-02 [P]` 建立 `tests/integration/connectors/codex-jsonl.test.ts`：驗證 `sessions/**/*.jsonl` / `history.jsonl` 可 ingest。
 - [ ] `S2-RED-03 [P]` 建立 `tests/integration/connectors/gemini-json.test.ts`：驗證 `tmp/**/chats/session-*.json` 可 ingest。
-- [ ] `S2-RED-04 [P]` 建立 `tests/integration/connectors/copilot-events.test.ts`：驗證 `session-state/*.jsonl`（UUID-named，位於 root 層級），以及存在時的 `session-store.db` 來源可 ingest。
+- [ ] `S2-RED-04 [P]` 建立 `tests/integration/connectors/copilot-events.test.ts`：驗證 `session-state/**/events.jsonl`，以及存在時的 `session-store.db` 來源可 ingest。
 - [ ] `S2-RED-05` 建立 `tests/integration/connectors/quarantine.test.ts`：驗證壞檔、截斷 JSONL、單筆格式錯誤時只 quarantine 該來源/該 record，不拖垮整體 sync。
 - [ ] `S2-RED-06` 建立 `tests/integration/normalize/normalized-event-shape.test.ts`：驗證四個 connector 最終都產出同一套 normalized event 欄位（`source_agent`、`external_session_id`、`external_event_id`、`role`、`content_type`、`content_text`、`attachments_json`、`event_at`、`thread_key`、`provenance_json`、`confidence`）。
 
@@ -134,9 +134,9 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S2-GREEN-01` 在 `src/core/connectors/` 建立 connector registry、format detection 與共用 ingest pipeline。
 - [ ] `S2-GREEN-02 [P]` 實作 Claude connector（streaming JSONL reader + provenance 映射）。
-- [ ] `S2-GREEN-03 [P]` 實作 Codex connector（`history.jsonl` 單檔 reader + provenance 映射）。
+- [ ] `S2-GREEN-03 [P]` 實作 Codex connector（`sessions/**/*.jsonl` + `history.jsonl` reader + provenance 映射）。
 - [ ] `S2-GREEN-04 [P]` 實作 Gemini connector（JSON session parser + provenance 映射）。
-- [ ] `S2-GREEN-05 [P]` 實作 Copilot connector（`session-state/*.jsonl` 為主、`session-store.db` 為存在時的附加來源）。
+- [ ] `S2-GREEN-05 [P]` 實作 Copilot connector（`session-state/**/events.jsonl` 為主、`session-store.db` 為存在時的附加來源）。
 - [ ] `S2-GREEN-06` 在 `src/core/normalize/` 實作 normalized event mapper 與 `raw_records` idempotent UPSERT。
 - [ ] `S2-GREEN-07` 在 `src/core/repair/quarantine/` 實作 quarantine persistence、retry marker 與 selective reparse hooks。
 
@@ -200,12 +200,12 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 - [ ] `S4-RED-02` 建立 `tests/integration/retrieval/cluster-dedup.test.ts`：驗證同 cluster / 同 URL / 同 todo 不會在同次 `search` 回多筆近重複結果。
 - [ ] `S4-RED-03 [P]` 建立 `tests/integration/retrieval/ranking-priority.test.ts`：驗證 `pinned`、`decision`、未完成 `todo` 會高於低價值舊 `bookmark` / `episode`。
 - [ ] `S4-RED-04` 建立 `tests/integration/retrieval/get-detail.test.ts`：驗證 `memory.get` 只回單筆 canonical text、結構化欄位與最多 2 段 evidence。
-- [ ] `S4-RED-05 [P]` 建立 `tests/integration/retrieval/token-budget.test.ts`：驗證 `search` 預設 `top_k=5`、單卡欄位固定、總回傳量符合 token budget。
+- [ ] `S4-RED-05 [P]` 建立 `tests/integration/retrieval/token-budget.test.ts`：以 `cl100k_base` 相容估算器為共同基準，驗證 `search` 預設 `top_k=5`、單卡欄位固定、總回傳量符合 token budget。
 - [ ] `S4-RED-06` 建立 `tests/integration/retrieval/fuzzy-fallback.test.ts`：驗證 FTS 結果不足時，才對小候選集做 fuzzy rerank，而不是全庫掃描。
 
 ### GREEN
 
-- [ ] `S4-GREEN-01` 在 `src/core/retrieval/index.ts` 實作 FTS5 external content / sync table 維護與 index bootstrap。
+- [ ] `S4-GREEN-01` 在 `src/core/retrieval/index.ts` 實作 FTS5 content sync table 維護與 index bootstrap。
 - [ ] `S4-GREEN-02 [P]` 在 `src/core/retrieval/query.ts` 實作 query normalization、metadata filters、time/kind/domain/url parsing。
 - [ ] `S4-GREEN-03 [P]` 在 `src/core/retrieval/ranking.ts` 落實 `relevance + importance + recency + reinforcement + bonuses - penalties` 的 MVP 公式。
 - [ ] `S4-GREEN-04` 在 `src/core/retrieval/service.ts` 實作 `search` card formatter（`id/kind/summary/why_matched/time_hint/source_hint/score`）與 `get` detail service。
@@ -313,7 +313,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 - [ ] `S7-GREEN-01` 在 `src/adapters/mcp/` 實作 stdio MCP server 與 tool registration。
 - [ ] `S7-GREEN-02 [P]` 將 `search/get/write/capture_link/capture_todo/forget/status/sync` 逐一接到 core services，其中 `status` 必須重用 shared `StatusService`。
 - [ ] `S7-GREEN-03 [P]` 實作 input validation、output shaping、structured error mapping 與 startup sync hook。
-- [ ] `S7-GREEN-04` 更新薄提示層（`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / custom instructions templates）：只保留「先 `memory.search` 再回答歷史脈絡」與「明確記住時呼叫寫入工具」兩類規則，不把 schema/ranking/storage 細節塞進 prompt。
+- [ ] `S7-GREEN-04` 更新薄提示層：`CLAUDE.md` / `GEMINI.md` / custom instructions templates 只保留「先 `memory.search` 再回答歷史脈絡」與「明確記住時呼叫寫入工具」兩類規則；`AGENTS.md` 只保留 repo-level guardrails，不塞 schema/ranking/storage 細節。
 
 ### HARDEN
 
@@ -336,7 +336,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 ### RED
 
 - [ ] `S8-RED-01 [P]` 建立 `tests/e2e/fairy/capture-routing.test.ts`：驗證 Telegram update 會先經 capture router，並把 `text / link / todo / image / general chat` 正確分類。
-- [ ] `S8-RED-02` 建立 `tests/e2e/fairy/shared-db-roundtrip.test.ts`：驗證 Fairy 寫入的記憶可被 CLI/MCP `search/get` 找到，反之亦然。
+- [ ] `S8-RED-02` 建立 `tests/e2e/fairy/shared-db-roundtrip.test.ts`：在 `S7` 的 `search/get` surface 可用後，驗證 Fairy 寫入的記憶可被 CLI/MCP `search/get` 找到，反之亦然。
 - [ ] `S8-RED-03 [P]` 建立 `tests/e2e/fairy/noise-isolation.test.ts`：驗證一般聊天不會自動進 durable memory。
 - [ ] `S8-RED-04 [P]` 建立 `tests/e2e/fairy/dedup-and-attachment.test.ts`：驗證 `chat_id + message_id`、`file_id / attachment ref` 去重與 reinforcement 行為正確。
 - [ ] `S8-RED-05` 建立 `tests/e2e/fairy/detail-followup.test.ts`：驗證 Fairy 預設只回 1~3 張卡片，使用者追問時才走 `memory.get` 展開細節。
@@ -345,7 +345,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S8-GREEN-01` 在 `src/adapters/fairy/` 實作 capture router，讓 Telegram 訊息先經分類，再決定是否交給一般對話層。
 - [ ] `S8-GREEN-02 [P]` 實作 text → `fact / preference / decision / episode / resolution`、link → bookmark、todo → structured todo 的映射。
-- [ ] `S8-GREEN-03 [P]` 實作 image / document → `attachment ref + caption + metadata` 的 MVP 寫法（不做 OCR / vision enrichment）。
+- [ ] `S8-GREEN-03 [P]` 實作 image / document → `attachment ref + caption + metadata` 的 MVP 寫法（不做 OCR / vision enrichment）；若無 caption，寫入 `uncaptioned attachment` 佔位摘要。
 - [ ] `S8-GREEN-04` 實作 Telegram provenance（`chat_id`、`message_id`、`file_id`、`caption`、`metadata_json`）與 shared core library 接線，禁止 Fairy 維護私有記憶庫。
 - [ ] `S8-GREEN-05 [P]` 實作簡短 acknowledgment / recall response template：預設回卡片摘要，必要時再展開細節。
 

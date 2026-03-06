@@ -166,10 +166,12 @@ MVP 以固定預設根目錄 + 可覆寫設定方式支援四大來源：
 
 | 來源 | 根目錄 | 已知格式 / pattern |
 | --- | --- | --- |
-| GitHub Copilot CLI / SDK | `~/.copilot` | `session-state/*.jsonl`（UUID-named，位於 root 層級）、`session-store.db`（SQLite + WAL） |
+| GitHub Copilot CLI / SDK | `~/.copilot` | `session-state/**/events.jsonl`、`session-store.db`（SQLite + WAL，若存在） |
 | Gemini CLI | `~/.gemini` | `tmp/**/chats/session-*.json` |
-| Claude Code | `~/.claude` | `projects/{encoded-project-path}/*.jsonl`（每個 session 一個 UUID.jsonl）、`history.jsonl` |
-| Codex CLI | `~/.codex` | `history.jsonl`（單一檔案，含所有 session 記錄） |
+| Claude Code | `~/.claude` | `projects/**/*.jsonl`、`history.jsonl` |
+| Codex CLI | `~/.codex` | `sessions/**/*.jsonl`、`history.jsonl` |
+
+MVP 不建立 `source_roots` 資料表；source root override 透過啟動時的 environment variables / CLI flags 注入，避免把部署設定混入 canonical schema。
 
 ### 5.2 增量同步管線
 1. 啟動時先建立 `sync_run`，取得 lock。
@@ -309,6 +311,7 @@ fallback 只對小候選集的 `title`、`summary`、`tags`、`canonical_uri` �
 - `top_k` 預設 5。
 - 單張 card 目標 `< 120 tokens`。
 - 單次 `search` 總回傳量目標 `< 600 tokens`。
+- token budget 與相關測試一律使用 **`cl100k_base` 相容估算器** 作為共同基準，避免不同 agent 各算各的。
 - card 欄位固定為：`id`、`kind`、`summary`、`why_matched`、`time_hint`、`source_hint`、`score`。
 
 ## 7. Write / Update / Forget 流程
@@ -378,17 +381,28 @@ MVP 提供最小且穩定的 MCP tool surface：
 
 所有 adapter 共用同一個 core `StatusService`；CLI `memory status` 與 MCP `memory.status` 只做 I/O 轉譯，不各自重算狀態摘要。
 
+#### 最小 contract anchor（供 S0 contract tests 鎖定）
+- `memory.sync(input)`：`input = { mode?: 'incremental' | 'full' }`；`output = { run_id, status, stats, errors? }`
+- `memory.search(input)`：`input = { query, top_k?, kind?, source_agent?, scope?, include_archived? }`；`output.items[] = { id, kind, summary, why_matched, time_hint, source_hint, score }`
+- `memory.get(input)`：`input = { id }`；`output = { item, evidence[] }`
+- `memory.write(input)`：`input = { kind, text, title?, tags?, scope?, source_hint? }`；`output = { memory_id, action, state? }`
+- `memory.capture_link(input)`：`input = { url, note?, tags?, source_hint? }`；`output = { memory_id, action, card? }`
+- `memory.capture_todo(input)`：`input = { text, state?, due_at?, scope? }`；`output = { memory_id, todo_state, action }`
+- `memory.forget(input)`：`input = { id, mode?: 'hide' | 'archive' }`；`output = { memory_id, state, action }`
+- `memory.status(input)`：`input = {}`；`output = { last_sync, schema_version, parser_versions, quarantine, last_sweep }`
+- 所有 tools 的失敗回應都必須是 structured error：`{ code, message, details? }`。
+
 ### 8.2 啟動同步策略
 - `memory-mcp` 啟動時先跑一次 `syncIfNeeded()`。
 - Fairy bot 啟動時也跑同一條路徑。
 - one-shot CLI / SDK wrapper 若未走長駐 server，也必須在第一個 memory 操作前完成 sync。
 
 ### 8.3 薄提示層的角色
-`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、custom instructions 只保留兩類規則：
+`CLAUDE.md`、`GEMINI.md`、custom instructions 等 runtime prompts 只保留兩類規則：
 1. 需要找過往偏好、決策、待辦、書籤前先 `memory.search`。
 2. 使用者明確說「記住 / 記一下 / 這是待辦」時呼叫寫入工具。
 
-除此之外，不在 prompt 中重複塞入 schema、ranking 或 storage 細節。
+`AGENTS.md` 可額外保留 repo-level 固定預設與 SDD/TDD guardrails，但不應重複塞入 schema、ranking 或 adapter 細節。
 
 ## 9. Fairy / Telegram 整合計畫
 
@@ -400,6 +414,8 @@ Telegram 訊息先進 capture router，再決定是否需要交給對話層：
 - image / file → 先存 attachment ref、caption、metadata。
 - 一般閒聊 → 不進 durable memory，最多保留在暫時對話層。
 
+Fairy 在 MVP 必須運行於**能直接存取本專案 `.memory/memory.db` 的環境**；本版不假設遠端 webhook bot 可直接操作本機 canonical store。
+
 ### 9.2 Telegram payload 到 memory 的映射
 | Telegram 類型 | MVP 寫入結果 |
 | --- | --- |
@@ -409,10 +425,13 @@ Telegram 訊息先進 capture router，再決定是否需要交給對話層：
 | image / document | `attachment` + `caption` + metadata |
 | 一般聊天 | 不寫入 durable memory |
 
+最低 capture payload contract 至少包含：`chat_id`、`message_id`、`received_at`、`text?`、`caption?`、`entities?`、`attachments[]`、`source_platform='telegram'`；其中 `attachments[]` 至少含 `platform_ref`、`mime_type`、`file_name?`、`file_size?`。
+
 ### 9.3 去重與追溯
 - 用 `chat_id + message_id` 作為 Telegram event identity。
 - attachment 類型額外保留平台 file ref；MVP 預設不下載附件二進位，只有在明確啟用下載 / 快取 / repair 時才寫 `local_path` 與 checksum。
 - Fairy 回傳「已記下」時帶簡短摘要與 id；若是重複記錄，回覆「已強化既有記憶」。
+- 無 caption 的 image / document 仍要建立可追溯的 `attachment` 記憶；預設以 `uncaptioned attachment` 類型摘要保存，只保證能透過來源、時間與 metadata 找回，不承諾內容級搜尋。
 
 ### 9.4 查詢回覆策略
 - Telegram 預設回 1~3 張卡片，避免貼出大段歷史。

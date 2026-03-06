@@ -12,11 +12,12 @@
 ## 固定預設
 - **TypeScript + Node.js 22 LTS**。
 - 唯一真相來源是專案內 **`.memory/memory.db`（SQLite + FTS5）**。
-- **MCP-first**；`AGENTS.md` / `CLAUDE.md` / 其他 instructions 只做薄提示，不承擔真正記憶讀寫邏輯。
+- **MCP-first**；`CLAUDE.md` / 其他 runtime instructions 只做薄提示，`AGENTS.md` 保留 repo-level guardrails，不承擔真正記憶讀寫邏輯。
 - 每次啟動都做 **incremental ingest**，掃描 `~/.copilot`、`~/.gemini`、`~/.claude`、`~/.codex`，必須可重跑且保留 provenance。
 - 預設檢索是 **FTS5 + metadata ranking** 的 `search/get` 兩段式，先回短卡片以節省 token。
 - 遺忘使用 **staged forgetting**（降權 → 封存 → compact → 最後才 hard delete）。
 - Fairy 與各 Agent 必須共用同一個 shared core；MVP 先把 **text / link / todo** 做穩，**image** 只存 attachment refs + metadata / caption。
+- Fairy 若要接 shared core，必須運行在能直接存取本專案 `.memory/memory.db` 的環境。
 - MVP 不做 **vector-first、mandatory daemon、multi-service infra、LLM-heavy summarization**。
 
 ## 參考
