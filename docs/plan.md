@@ -52,6 +52,16 @@
 
 補充決策：SQLite binding 以「**FTS5 支援穩定、可攜、易備份**」為優先；若 Node 內建方案無法穩定滿足，採成熟的 bundled SQLite binding。
 
+### 2.1 技術選型補充決策
+
+| 面向 | 決策 | 理由 |
+| --- | --- | --- |
+| SQLite binding | **`better-sqlite3`** | `node:sqlite` 雖已可用且支援 FTS5，但仍為 experimental API（API stability 與跨版本行為未凍結）。`better-sqlite3` 為 sync API、bundled SQLite、FTS5 穩定、社群成熟；待 `node:sqlite` 正式 stable 後可評估遷移 |
+| Package manager | **pnpm** | 速度快、disk-efficient、lockfile 精確、monorepo 友善 |
+| Test runner | **Vitest** | 原生 ESM/TS 支援、watch mode 快、與 Node.js 22+ 相容、API 與 Jest 相近但更輕量 |
+| MCP SDK | **`@modelcontextprotocol/sdk`** | 官方 SDK，stdio transport 穩定 |
+| FTS5 索引策略 | **Content sync table（非 external content table）** | external content table 需手動維護 INSERT/UPDATE/DELETE 觸發器且易出 rowid 不一致；content sync table 由 FTS5 自行維護副本，trade-off 是多一份儲存空間但維護邏輯更簡單、rebuild 更安全，適合 MVP 的修復與 reindex 需求 |
+
 ## 3. 架構總覽
 
 ### 3.1 單一核心、薄適配層
@@ -141,7 +151,7 @@ tests/
 
 ### 4.4 Index 與 DB 運作規則
 - 啟用 WAL、foreign keys、busy timeout；MVP 以單機多 process 的 SQLite 並發模型處理。
-- `memory_items_fts` 以 external content table 或同步表方式索引 `title`、`summary`、`canonical_text`、`tags`、`canonical_uri`、`entity_keys`。
+- `memory_items_fts` 以 content sync table 方式索引 `title`、`summary`、`canonical_text`、`tags`、`canonical_uri`、`entity_keys`。FTS5 自行維護內容副本，簡化 INSERT/UPDATE/DELETE 同步邏輯與 reindex 流程。
 - B-tree indexes 至少覆蓋：
   - `memory_items(kind, state, scope)`
   - `memory_items(pinned, importance, last_seen_at)`
@@ -156,10 +166,10 @@ MVP 以固定預設根目錄 + 可覆寫設定方式支援四大來源：
 
 | 來源 | 根目錄 | 已知格式 / pattern |
 | --- | --- | --- |
-| GitHub Copilot CLI / SDK | `~/.copilot` | `session-state/**/events.jsonl`，以及可能存在的 `session-store.db` |
+| GitHub Copilot CLI / SDK | `~/.copilot` | `session-state/*.jsonl`（UUID-named，位於 root 層級）、`session-store.db`（SQLite + WAL） |
 | Gemini CLI | `~/.gemini` | `tmp/**/chats/session-*.json` |
-| Claude Code | `~/.claude` | `projects/**/*.jsonl`、`history.jsonl` |
-| Codex CLI | `~/.codex` | `sessions/**/*.jsonl`、`history.jsonl` |
+| Claude Code | `~/.claude` | `projects/{encoded-project-path}/*.jsonl`（每個 session 一個 UUID.jsonl）、`history.jsonl` |
+| Codex CLI | `~/.codex` | `history.jsonl`（單一檔案，含所有 session 記錄） |
 
 ### 5.2 增量同步管線
 1. 啟動時先建立 `sync_run`，取得 lock。
@@ -198,7 +208,47 @@ MVP 不把整份 transcript 直接變成可檢索長期記憶，而是只提升�
 - 一般閒聊。
 - 大段工具輸出與除錯噪音。
 - 未被確認的推測、外部網頁全文、模型幻覺內容。
-- 單次對話中沒有後續價值的過程性 transcript。
+
+#### 5.4.1 Deterministic Detection Rules（MVP）
+
+MVP 的 distillation 採規則優先，不依賴 LLM 分類。以下為 detection pseudocode：
+
+```text
+# Step 1: Role & structural filters
+IF event.role == 'tool_output' OR event.role == 'system' → SKIP
+IF event.content_text.length < 10 → SKIP
+IF event.content_text.length > 5000 → SKIP (likely tool dump)
+
+# Step 2: Explicit memory intent (user messages only)
+IF event.role == 'user':
+  IF matches_pattern(MEMORY_INTENT_PATTERNS) → PROMOTE as detected kind
+  IF contains_url(event.content_text) AND has_annotation → PROMOTE as 'bookmark'
+  IF matches_pattern(TODO_PATTERNS) → PROMOTE as 'todo'
+
+# Step 3: Structural high-signal (any role)
+IF event.content_type == 'checkpoint_summary' → PROMOTE as 'episode'
+IF event.content_type == 'session_summary' → PROMOTE as 'episode'
+IF event contains store_memory / memory tool calls → PROMOTE as detected kind
+
+# Step 4: Telegram-specific
+IF source == 'telegram':
+  IF capture_router classifies as 'link' → PROMOTE as 'bookmark'
+  IF capture_router classifies as 'todo' → PROMOTE as 'todo'
+  IF capture_router classifies as 'image' → PROMOTE as 'attachment'
+  IF capture_router classifies as 'chat' → SKIP
+
+# Otherwise → SKIP (default: do NOT promote)
+```
+
+**MEMORY_INTENT_PATTERNS**（中英文，case-insensitive）：
+- `記住`, `記一下`, `幫我記`, `幫我存`, `remember this`, `note this`, `save this`
+- `這是偏好`, `我偏好`, `I prefer`, `my preference`
+- `這是決策`, `我決定`, `decided to`, `decision:`
+- `這是待辦`, `幫我加待辦`, `TODO:`, `todo:`
+
+**TODO_PATTERNS**：
+- `TODO:`, `todo:`, `待辦`, `幫我加待辦`, `add todo`, `remind me to`
+- Telegram: `/todo` command prefix
 
 ### 5.5 去重與可重跑性
 - raw 層使用 `record_hash` + `external_event_id` 做 idempotent ingest。
@@ -431,12 +481,16 @@ fixture 應盡量接近真實格式，但先去識別化；之後 parser 回歸�
 ### 12.1 MVP 實作切片
 | 切片 | 內容 | Done 定義 |
 | --- | --- | --- |
-| Slice 0 | 建立 TS/Node 專案骨架、migration runner、fixture corpus、contract tests | DB 可啟動、測試框架可跑、fixtures 就位 |
-| Slice 1 | `source_objects` / `raw_records` / `sync_runs` + JSONL connector 共用骨架 | Claude/Codex 類 JSONL fixture 可增量 ingest |
-| Slice 2 | Gemini JSON connector、Copilot JSONL/SQLite connector | 四類來源都可進 raw / normalized 層 |
-| Slice 3 | distiller、memory write、reinforcement、FTS5、`search/get` | 可查詢 durable memory，token budget 受控 |
-| Slice 4 | `correct/forget/archive`、doctor/reindex/export | 記憶可修正、可封存、可重建索引 |
-| Slice 5 | MCP server 與 Fairy capture router 整合 | CLI agent 與 Fairy 能共用同一份記憶 |
+| S0 | 建立 TS/Node 專案骨架、migration runner、fixture corpus、contract tests | DB 可啟動、測試框架可跑、fixtures 就位 |
+| S1 | canonical DB schema、`source_objects` / `sync_runs` / sync lock 與增量同步骨架 | 空 DB 可升級到完整 schema；sync 可取得 lock 並快速返回 |
+| S2 | 四類 session connectors + `raw_records` + `normalized_events` | 四類來源都可進 raw / normalized 層 |
+| S3 | distiller、durable memory write、reinforcement、evidence linking | memory_items 可從 normalized events 正確提升，不含 transcript 污染 |
+| S4 | retrieval、ranking、FTS5、`search/get` 兩段式 | 可查詢 durable memory，token budget 受控 |
+| S5 | `write/update/forget`、correction、supersede、staged forgetting | 顯式寫入、更正、遺忘可用且可追溯 |
+| S6 | `doctor/reindex/resync/export/status` 維運命令 | operator 可用 CLI 檢查、修復、匯出 |
+| S7 | MCP server 與跨 Agent 薄提示整合 | CLI agents 能透過 MCP tools 讀寫共享記憶 |
+| S8 | Fairy / Telegram capture 與 recall | Fairy 可正式寫入與找回共享記憶 |
+| S9 | 全流程驗證、效能、安全 hardening | MVP 驗收情境全部通過 |
 
 ### 12.2 主要風險與緩解方式
 | 風險 | 影響 | 緩解 |

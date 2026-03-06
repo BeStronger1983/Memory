@@ -63,7 +63,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 ### GREEN
 
-- [ ] `S0-GREEN-01` 建立 Node.js 22 + TypeScript 專案骨架、`src/` / `tests/` 目錄、與最小 scripts（至少包含 `build`、`test`、`test:contract`、`test:integration`、`test:e2e`）。
+- [ ] `S0-GREEN-01` 建立 Node.js 22 + TypeScript 專案骨架、`src/` / `tests/` 目錄、與最小 scripts（至少包含 `build`、`test`、`test:contract`、`test:integration`、`test:e2e`）。技術選型：`pnpm` 為 package manager、`better-sqlite3` 為 SQLite binding（含 FTS5）、`Vitest` 為 test runner、`@modelcontextprotocol/sdk` 為 MCP SDK。
 - [ ] `S0-GREEN-02` 在 `src/core/db/` 實作 DB bootstrap 與 migration runner，讓 `S0-RED-01`、`S0-RED-02` 轉綠。
 - [ ] `S0-GREEN-03 [P]` 建立 shared test harness：暫存 `.memory/` workspace、fixture loader、固定 clock / ids、SQLite 測試工具。
 - [ ] `S0-GREEN-04 [P]` 在 `src/shared/contracts/` 定義 MCP tool schema 與 Fairy capture DTO，讓後續 adapter 不會各自漂移。
@@ -72,6 +72,7 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S0-HARDEN-01` 整理 fixture 命名、匿名化規則與共用 helper，確保後續 parser regression 可持續擴充。
 - [ ] `S0-HARDEN-02` 補上最小 smoke build/test 流程，確認全專案骨架在乾淨 workspace 可重現啟動。
+- [ ] `S0-HARDEN-03` 建立 `.github/workflows/ci.yml`：最小 GitHub Actions workflow，執行 `pnpm install && pnpm build && pnpm test`，確保 CI 在每次 push/PR 可重現。
 
 ### 完成條件
 
@@ -122,10 +123,10 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 ### RED
 
-- [ ] `S2-RED-01 [P]` 建立 `tests/integration/connectors/claude-jsonl.test.ts`：驗證 `projects/**/*.jsonl` / `history.jsonl` 可 ingest 成 `raw_records` 與 `normalized_events`。
-- [ ] `S2-RED-02 [P]` 建立 `tests/integration/connectors/codex-jsonl.test.ts`：驗證 `sessions/**/*.jsonl` / `history.jsonl` 路徑可 ingest。
+- [ ] `S2-RED-01 [P]` 建立 `tests/integration/connectors/claude-jsonl.test.ts`：驗證 `projects/{encoded-project-path}/*.jsonl`（每 session 一個 UUID.jsonl）/ `history.jsonl` 可 ingest 成 `raw_records` 與 `normalized_events`。
+- [ ] `S2-RED-02 [P]` 建立 `tests/integration/connectors/codex-jsonl.test.ts`：驗證 `history.jsonl`（單一檔案，含所有 session 記錄）可 ingest。
 - [ ] `S2-RED-03 [P]` 建立 `tests/integration/connectors/gemini-json.test.ts`：驗證 `tmp/**/chats/session-*.json` 可 ingest。
-- [ ] `S2-RED-04 [P]` 建立 `tests/integration/connectors/copilot-events.test.ts`：驗證 `session-state/**/events.jsonl`，以及存在時的 `session-store.db` 來源可 ingest。
+- [ ] `S2-RED-04 [P]` 建立 `tests/integration/connectors/copilot-events.test.ts`：驗證 `session-state/*.jsonl`（UUID-named，位於 root 層級），以及存在時的 `session-store.db` 來源可 ingest。
 - [ ] `S2-RED-05` 建立 `tests/integration/connectors/quarantine.test.ts`：驗證壞檔、截斷 JSONL、單筆格式錯誤時只 quarantine 該來源/該 record，不拖垮整體 sync。
 - [ ] `S2-RED-06` 建立 `tests/integration/normalize/normalized-event-shape.test.ts`：驗證四個 connector 最終都產出同一套 normalized event 欄位（`source_agent`、`external_session_id`、`external_event_id`、`role`、`content_type`、`content_text`、`attachments_json`、`event_at`、`thread_key`、`provenance_json`、`confidence`）。
 
@@ -133,9 +134,9 @@ S0 → S1 → S2 → S3 → S4 → S5 → {S6, S7, S8} → S9
 
 - [ ] `S2-GREEN-01` 在 `src/core/connectors/` 建立 connector registry、format detection 與共用 ingest pipeline。
 - [ ] `S2-GREEN-02 [P]` 實作 Claude connector（streaming JSONL reader + provenance 映射）。
-- [ ] `S2-GREEN-03 [P]` 實作 Codex connector（streaming JSONL reader + provenance 映射）。
+- [ ] `S2-GREEN-03 [P]` 實作 Codex connector（`history.jsonl` 單檔 reader + provenance 映射）。
 - [ ] `S2-GREEN-04 [P]` 實作 Gemini connector（JSON session parser + provenance 映射）。
-- [ ] `S2-GREEN-05 [P]` 實作 Copilot connector（`events.jsonl` 為主、`session-store.db` 為存在時的附加來源）。
+- [ ] `S2-GREEN-05 [P]` 實作 Copilot connector（`session-state/*.jsonl` 為主、`session-store.db` 為存在時的附加來源）。
 - [ ] `S2-GREEN-06` 在 `src/core/normalize/` 實作 normalized event mapper 與 `raw_records` idempotent UPSERT。
 - [ ] `S2-GREEN-07` 在 `src/core/repair/quarantine/` 實作 quarantine persistence、retry marker 與 selective reparse hooks。
 
