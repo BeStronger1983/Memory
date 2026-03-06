@@ -12,8 +12,9 @@
 4. 用「`session 匯入 -> 事件正規化 -> 記憶提煉 -> 混合檢索`」四段式架構，而不是把所有對話全文直接塞進向量庫。
 5. 排序採用 `BM25 + fuzzy + optional embeddings + importance + recency + MMR`。
 6. 遺忘採用 `先降權、再封存、最後刪除`，而不是立即硬刪。
+7. `Fairy` 要被視為第一級 client：外部 Agent 走 `MCP`，Fairy 本體走同一套 core API / service，把 Telegram 的連結、圖片、文字、待辦寫進記憶庫。
 
-如果只保留一句話：`做一個 project-local 的 SQLite 記憶核心，透過 MCP tools 供所有 Agent 共用，skills 只負責提醒 Agent 何時去查記憶。`
+如果只保留一句話：`做一個 project-local 的 SQLite 記憶核心，對外用 MCP tools 供各 Agent 共用，對內提供同一套 TypeScript API 給 Fairy 寫入 Telegram capture。`
 
 ## 為什麼是這個方案
 
@@ -56,6 +57,19 @@
 
 - `SQLite` 當 canonical store。
 - Markdown 當人工 curated memory 與 export。
+
+### 4. Fairy 是主要輸入口，不只是另一個 Agent
+
+新版需求已經明確把 Fairy 定位成主要入口：
+
+- 你會透過 Telegram 跟 Fairy 溝通。
+- 你會丟給她 Facebook、GitHub、`x.com`、任意網頁連結。
+- 你也可能傳圖片、文字、待辦事項。
+- 你希望用 Fairy 取代 Heptabase 或 Telegram Saved Messages 的記錄習慣。
+
+這代表系統不能只做「被動讀 session logs」；還必須做「主動 capture」。
+
+另外，`reference/Fairy/src/telegram/bot.ts` 目前只把 `ctx.message.text` 送進 AI session，表示 Fairy 現況仍偏向文字對話入口。若要讓 Fairy 真正成為這個記憶系統的入口，研究方案必須把 `Telegram capture pipeline` 一起納入。
 
 ## 語言選型
 
@@ -100,6 +114,12 @@
 -> hybrid retrieval
 -> MCP tools
 -> 各 Agent
+
+Telegram / Fairy capture
+-> capture adapters
+-> normalized events
+-> memory distillation
+-> SQLite memory store
 ```
 
 ### 建議專案目錄
@@ -111,16 +131,21 @@ memory/
     MEMORY.md
     preferences.md
     projects.md
+  artifacts/
+    telegram/
   raw/
     codex/
     copilot/
     gemini/
     claude/
+    fairy/
   exports/
     daily/
 src/
   adapters/
+  capture/
   distill/
+  fairy/
   retrieval/
   mcp/
   cli/
@@ -145,6 +170,7 @@ config/
 - GitHub Copilot CLI / SDK：`~/.copilot/session-store.db` 與 `~/.copilot/session-state/*/events.jsonl`
 - Gemini CLI：`~/.gemini/tmp/*/chats/session-*.json`
 - Claude Code：`~/.claude/projects/*/*.jsonl` 與 `~/.claude/history.jsonl`
+- Fairy / Telegram：應作為主動 capture 來源，而不是被動 session transcript 來源
 
 所以最佳設計不是硬編碼路徑，而是：
 
@@ -158,7 +184,7 @@ config/
 
 ```ts
 type NormalizedEvent = {
-  provider: "codex" | "copilot" | "gemini" | "claude";
+  provider: "codex" | "copilot" | "gemini" | "claude" | "fairy";
   sessionId: string;
   eventId: string;
   timestamp: string;
@@ -172,6 +198,61 @@ type NormalizedEvent = {
   rawPath: string;
 };
 ```
+
+## Fairy / Telegram 整合
+
+### 核心決策
+
+`Fairy` 不應再維護一套獨立真相的 memory store；最好的做法是：
+
+- 把這個新記憶系統做成 `memory core`
+- 對 Fairy 暴露 in-process TypeScript API
+- 對其他 Agent 暴露 MCP tools
+- 兩邊共用同一個 `memory.db`
+
+### 為什麼 Fairy 不該只走 MCP
+
+- Fairy 本身就是 Node.js 應用，而且在同一台機器上。
+- Fairy 要處理 Telegram 訊息、附件、檔案下載、URL metadata，這些都比一般 LLM agent 更接近 application layer。
+- 讓 Fairy 直接呼叫 core API，可以少一次 stdio / MCP hop，也比較容易處理圖片與檔案。
+
+所以最佳做法是：
+
+- `外部 Agent`：走 MCP
+- `Fairy`：走同一套 core library / local service
+
+### Fairy 需要支援的 capture 類型
+
+- `captureText(text, note?)`
+- `captureUrl(url, note?)`
+- `captureImage(filePathOrTelegramFileId, caption?)`
+- `captureTodo(text, note?, due?)`
+
+### 各類 capture 的建議資料模型
+
+- `URL`：原始 URL、canonical URL、title、site、摘錄、使用者備註、來源 Telegram message id
+- `Image`：Telegram file id、下載後的 local path、caption、OCR/vision 摘要、來源 Telegram message id
+- `Todo`：內容、狀態、建立時間、完成時間、來源 Telegram message id、相關 URL / image refs
+- `Text`：純文字內容、分類、使用者備註、來源 Telegram message id
+
+### Fairy 端的具體改法
+
+`reference/Fairy/src/telegram/bot.ts` 目前只讀 `ctx.message.text`，所以第一版至少要補：
+
+- URL entity / 純文字 URL 解析
+- photo / document / caption 解析
+- Telegram message metadata 保存
+- 將 capture 寫入 shared memory core，而不是只丟進 Copilot session
+
+### 這樣才能真正取代 Heptabase / Saved Messages
+
+如果 Fairy 只把訊息丟給 LLM 對話，卻沒有結構化 capture：
+
+- link 很容易只留在 transcript 裡
+- image 很可能根本沒被記下來
+- todo 只能留在聊天紀錄裡，無法治理
+
+所以 Fairy 必須是「capture-first」，不是「chat-first 然後希望模型自己記住」。
 
 ### 匯入策略
 
@@ -202,6 +283,8 @@ type NormalizedEvent = {
 - `project`
 - `todo`
 - `resolution`
+- `bookmark`
+- `attachment`
 
 ### 提煉方式
 
@@ -217,6 +300,8 @@ type NormalizedEvent = {
 - 決策：`決定改用`、`最後採用`
 - 解法：某錯誤如何修好
 - TODO / next steps
+- Facebook / GitHub / `x.com` / 一般網頁連結
+- 來自 Telegram 的圖片與 caption
 - 明確記憶指令：`remember this`、`記住`
 
 不應該直接寫入 long-term memory 的東西：
@@ -254,6 +339,9 @@ type NormalizedEvent = {
 - `scope`
 - `importance`
 - `confidence`
+- `artifact_type`
+- `artifact_path`
+- `source_message_id`
 - `manual_pin`
 - `reinforcement_count`
 - `first_seen_at`
@@ -399,6 +487,8 @@ final_score = base_score * freshness_multiplier
 memory_search(query, limit?, kinds?, scope?)
 memory_get(id)
 memory_put(text, kind?, importance?, scope?)
+memory_capture_url(url, note?)
+memory_capture_todo(text, note?, due?)
 memory_pin(id)
 memory_forget(id)
 memory_sync(provider?)
@@ -409,6 +499,7 @@ memory_sync(provider?)
 - `memory_search` 解決召回。
 - `memory_get` 解決低 token 的二段式讀取。
 - `memory_put` 讓各 Agent 主動寫記憶。
+- `memory_capture_url` 與 `memory_capture_todo` 讓 Fairy / Telegram 場景可結構化記錄。
 - `memory_pin` / `memory_forget` 讓記憶可治理。
 - `memory_sync` 讓 agent 可在必要時要求重新匯入。
 
@@ -453,14 +544,17 @@ When the user asks about prior work, preferences, decisions, hosts, paths, or on
 - TypeScript CLI + MCP server 骨架
 - SQLite schema
 - `codex` / `copilot` / `gemini` / `claude` adapters
+- Fairy shared core API
 - incremental sync
 - `memory_search` / `memory_get`
+- `memory_put` / `memory_capture_url`
 - FTS5 + fuzzy
 
 ### Phase 2
 
 - memory distillation
-- `memory_put`
+- Fairy Telegram parser
+- `captureImage` / `captureTodo`
 - curated Markdown import/export
 - importance / recency ranking
 
@@ -487,6 +581,7 @@ When the user asks about prior work, preferences, decisions, hosts, paths, or on
 - `canonical store`: 專案內 `SQLite`
 - `human-readable memory`: `memory/curated/*.md`
 - `integration`: MCP tools-first
+- `Fairy integration`: same core, direct TypeScript API, Telegram capture-first
 - `retrieval`: FTS5 + fuzzy + optional embeddings + recency + MMR
 - `forgetting`: decay -> archive -> delete
 - `sync`: startup incremental sync + background watch

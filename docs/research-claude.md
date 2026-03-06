@@ -1,13 +1,13 @@
 # 跨 Agent / 跨 Session 記憶系統：最終架構提案
 
-> 撰寫：Claude Code (Opus 4.6) · 2026-03-06
-> 基於：OpenClaw 原始碼分析、線上深度研究、三份先前提案（copilot.md / gemini.md / codex.md）之綜合評估
+> 撰寫：Claude Code (Opus 4.6) · 2026-03-06（更新：含 Fairy Telegram Bot 整合）
+> 基於：OpenClaw 原始碼分析、Fairy 專案分析、線上深度研究、三份先前提案（copilot.md / gemini.md / codex.md）之綜合評估
 
 ---
 
 ## 0. 一句話結論
 
-**做一個 project-local 的 TypeScript MCP daemon，以 SQLite + FTS5 為核心儲存，啟動時增量匯入五種 Agent 的 session 記錄，經提煉後存為結構化記憶，透過 hybrid retrieval（BM25 + fuzzy + optional vector）按重要度與新鮮度排序回傳，以三層漸進式揭露（progressive disclosure）省 token，遺忘採階段式降權而非硬刪。**
+**做一個 project-local 的 TypeScript MCP daemon，以 SQLite + FTS5 為核心儲存，啟動時增量匯入五種 Agent 的 session 記錄，經提煉後存為結構化記憶，透過 hybrid retrieval（BM25 + fuzzy + optional vector）按重要度與新鮮度排序回傳，以三層漸進式揭露（progressive disclosure）省 token，遺忘採階段式降權而非硬刪。同時作為 Fairy（Telegram Bot）的記憶後端，讓使用者可透過 Telegram 隨時儲存連結、圖片、文字、待辦事項，取代 Heptabase 與 Telegram Saved Messages。**
 
 ---
 
@@ -18,11 +18,21 @@
 | 語言 | TypeScript (Node.js) | MCP SDK 生態最成熟；npm 分發最自然；五種 Agent 皆 CLI/Node 化 |
 | 儲存 | SQLite + FTS5（v2 加 sqlite-vec） | 單檔、零依賴、離線可用；FTS5 BM25 精確匹配；v2 混合語義檢索 |
 | 整合協定 | MCP tools-first | 唯一真正跨 vendor 的標準；2026 年已被所有主流 Agent 原生支援 |
-| 記憶來源 | 增量同步 ~/.copilot, ~/.gemini, ~/.claude, ~/.codex | 啟動時掃描、cursor 追蹤、冪等 upsert |
+| 記憶來源 | 增量同步 ~/.copilot, ~/.gemini, ~/.claude, ~/.codex + Fairy 寫入 | 啟動時掃描 Agent session；Fairy 透過 MCP 即時寫入 |
+| Fairy 整合 | MCP client（Fairy 連線 Memory Daemon） | Fairy 負責 URL 擷取、圖片處理、文字/待辦儲存 |
 | 檢索策略 | FTS5 BM25 + fuzzy rerank + optional vector + importance × recency | 精確匹配為底、語義增強為輔、重要新鮮優先 |
 | 遺忘策略 | active → cooling → archived → deleted | 先降權再封存最後刪除，避免誤刪不可逆 |
 | Token 節省 | 三層漸進揭露（L1 摘要 → L2 片段 → L3 完整） | 預設只回 3-5 筆摘要；Agent 按需展開 |
 | Skill 角色 | 僅做薄提示層 | 每家 Agent 只放 3-5 行提示，不存資料 |
+
+### Fairy 角色定位
+
+使用者以往用 Heptabase 或 Telegram Saved Messages 記事，現在希望改用 Telegram 跟 Fairy 說，由 Fairy 存入本記憶系統。Fairy 的角色是：
+
+- **記憶的入口**：使用者透過 Telegram 傳送文字、連結（Facebook / GitHub / x.com / 任何網頁）、圖片、待辦事項
+- **記憶的消費者**：Fairy 回答問題前，先查記憶系統取得相關上下文
+- **內容擷取器**：Fairy 負責抓取 URL 內容、處理圖片（OCR/描述），將提煉後的結果寫入記憶系統
+- **不是記憶的儲存層**：Fairy 自身的 SQLite 記憶（`.fairy-memory.db`）僅作為本地快取，canonical store 是本系統的 `memory.db`
 
 ---
 
@@ -66,6 +76,7 @@ OpenClaw 實測也證實了這條路線：其核心用 SQLite + sqlite-vec 做�
 | Codex CLI | 原生 | `~/.codex/config.toml` |
 | GitHub Copilot CLI | GA (2026-02) | `~/.copilot/mcp-config.json` |
 | Copilot CLI SDK | 同上 | 同上 |
+| Fairy (Telegram Bot) | 待實作（todolist 已規劃） | 透過 MCP client SDK 連線 Memory Daemon |
 
 MCP 已捐贈給 Linux Foundation Agentic AI Foundation，Python/TS SDK 月下載量超過 97M。這不是實驗性協定，是已經成為事實標準的生產級協定。
 
@@ -88,6 +99,44 @@ Skill 的問題：每家 Agent 的 skill 格式不同（Claude Code 用 CLAUDE.m
 - mcp-memory-service 的 SQLite-vec 混合搜尋
 - OpenClaw 的 temporal decay + MMR + lifecycle hooks
 
+### 2.5 Fairy 整合策略
+
+Fairy（`reference/Fairy`）是基於 GitHub Copilot CLI SDK 的 Telegram Bot，目前有自己的 SQLite 記憶系統（`.fairy-memory.db` + OpenAI embeddings）。分析其架構後，最佳整合方式：
+
+**Fairy 作為 MCP Client 連線 Memory Daemon**
+
+```text
+使用者 (Telegram)
+  ↓ 文字 / 連結 / 圖片 / 待辦
+Fairy (Telegram Bot)
+  ↓ 內容擷取 & 提煉
+  ↓ MCP tools: memory_put / memory_search / memory_get
+Memory Daemon (本系統)
+  ↓
+SQLite memory.db
+```
+
+**為什麼 Fairy 用 MCP Client 而非直接存 DB**：
+- Fairy 的 todolist.md 已規劃 MCP 支援（MCP Server + MCP Client）
+- 共用同一個 Daemon 可避免 SQLite write lock 衝突
+- Fairy 的 CopilotSession 可註冊 MCP tools，讓 AI 自主決定何時查/存記憶
+- Fairy 現有的 `.fairy-memory.db` 可保留作本地快取，但 canonical store 統一在 memory.db
+
+**Fairy 需要新增的內容處理能力**：
+
+| 輸入類型 | 處理方式 | 記憶 kind |
+|---------|---------|----------|
+| 純文字 | 直接存 | fact / preference / todo（依內容判斷） |
+| URL（GitHub / Facebook / x.com / 任意網頁） | 抓取頁面 → 提煉標題 + 摘要 | bookmark |
+| 圖片 | Vision API 描述 → 存描述文字 + 圖片路徑 | note |
+| 待辦事項 | 解析待辦內容 | todo |
+
+**Fairy 側需要的改動**（在 Fairy 專案中）：
+1. `src/mcp/client.ts`：MCP client 連線 Memory Daemon
+2. 在 `src/ai/session.ts` 的 tools 中註冊 `memory_search` / `memory_put` / `memory_get`
+3. `src/telegram/bot.ts`：新增 photo handler（`bot.on('message:photo')`）
+4. `src/content/url-extractor.ts`：URL 內容擷取（可用 `@mozilla/readability` + `linkedom`）
+
 ---
 
 ## 3. 系統架構
@@ -99,13 +148,13 @@ Skill 的問題：每家 Agent 的 skill 格式不同（Claude Code 用 CLAUDE.m
   ↓ source adapters（可插拔 parser）
 normalized events（統一事件格式）
   ↓ memory distillation（規則 + 可選 LLM）
-memory items（結構化記憶）
+memory items（結構化記憶）              ← Fairy 透過 MCP memory_put 寫入
   ↓ indexing
 SQLite memory store（FTS5 + optional sqlite-vec）
   ↓ hybrid retrieval + ranking
 MCP tools（memory_search / memory_get / memory_put / ...）
   ↓ progressive disclosure
-各 Agent（Claude Code / Gemini CLI / Codex CLI / Copilot CLI）
+各 Agent（Claude Code / Gemini CLI / Codex CLI / Copilot CLI / Fairy）
 ```
 
 ### 3.2 執行模型：Daemon + STDIO Bridge
@@ -126,10 +175,13 @@ MCP tools（memory_search / memory_get / memory_put / ...）
   ┌────────────┼────────────┐
   │            │            │
   ▼            ▼            ▼
-STDIO Bridge STDIO Bridge STDIO Bridge
-  │            │            │
-  ▼            ▼            ▼
-Claude Code  Gemini CLI  Codex CLI ...
+STDIO Bridge STDIO Bridge STDIO Bridge  HTTP/MCP
+  │            │            │            │
+  ▼            ▼            ▼            ▼
+Claude Code  Gemini CLI  Codex CLI    Fairy (Telegram Bot)
+                                        ↑
+                                    使用者 via Telegram
+                                   (文字/連結/圖片/待辦)
 ```
 
 **為什麼要 Daemon**：
@@ -191,7 +243,7 @@ Memory/                          # 本專案根目錄
 
 ```ts
 type NormalizedEvent = {
-  provider: "codex" | "copilot" | "gemini" | "claude";
+  provider: "codex" | "copilot" | "gemini" | "claude" | "fairy";
   sessionId: string;
   eventId: string;        // provider + sessionId + turnIndex 的 hash
   timestamp: string;      // ISO 8601
@@ -202,6 +254,8 @@ type NormalizedEvent = {
   model?: string;
   files?: string[];
   rawPath: string;        // 原始檔案路徑，用於溯源
+  url?: string;           // Fairy: 原始 URL（bookmark 類型）
+  imageRef?: string;      // Fairy: 圖片檔案路徑
 };
 ```
 
@@ -259,12 +313,14 @@ CREATE INDEX idx_events_session ON events(session_pk, ts);
 -- 核心記憶（長期儲存、被檢索的主體）
 CREATE TABLE memory_items (
   id                  TEXT PRIMARY KEY,
-  kind                TEXT NOT NULL,          -- fact|preference|decision|procedure|project|todo|resolution
+  kind                TEXT NOT NULL,          -- fact|preference|decision|procedure|project|todo|resolution|bookmark|note
   title               TEXT NOT NULL,          -- 一行標題（L1 揭露用）
   summary             TEXT NOT NULL,          -- 1-3 句摘要（L2 揭露用）
   canonical_text      TEXT NOT NULL,          -- 完整內容（L3 揭露用）
-  provider            TEXT NOT NULL,          -- 來源 Agent
+  provider            TEXT NOT NULL,          -- 來源 Agent（含 fairy）
   scope               TEXT,                   -- 專案或全域
+  source_url          TEXT,                   -- 原始 URL（bookmark 用）
+  image_path          TEXT,                   -- 圖片路徑（note 用）
   importance          REAL NOT NULL DEFAULT 0.5,  -- 0.0~1.0
   confidence          REAL NOT NULL DEFAULT 0.7,
   manual_pin          INTEGER NOT NULL DEFAULT 0,
@@ -383,6 +439,8 @@ const SKIP_PATTERNS = [
 | project | 專案資訊 | 不衰減 | 「Memory 專案用 TypeScript」 |
 | todo | 待辦事項 | 30 天 | 「之後要加上 embedding 支援」 |
 | resolution | 問題解法 | 60 天 | 「build 失敗是因為 Node 版本」 |
+| bookmark | 網頁書籤（URL + 摘要） | 90 天 | Fairy 收到 GitHub/x.com 連結 → 擷取摘要 |
+| note | 隨手筆記（文字/圖片描述） | 60 天 | Fairy 收到圖片 → Vision 描述後存入 |
 
 ---
 
@@ -490,7 +548,7 @@ active → cooling → archived → deleted
 | 條件 | 動作 |
 |------|------|
 | `manual_pin = 1` | 永不自動降級 |
-| `kind in (preference, project)` | 不衰減，永遠 active |
+| `kind in (preference, project, bookmark)` | 不衰減或長半衰期（bookmark 90 天），永遠 active |
 | `importance < 0.35` 且 `reinforcement_count = 1` 且 `age > 60 天` | active → cooling |
 | `status = cooling` 且 `90 天未被命中` 且 `age > 120 天` | cooling → archived |
 | `status = archived` 且 `60 天未被命中` | archived → deleted |
@@ -555,6 +613,8 @@ memory_put(params: {
   importance?: number;   // 預設 0.5
   scope?: string;
   title?: string;        // 不提供則自動取第一句
+  source_url?: string;   // 原始 URL（bookmark 用）
+  image_path?: string;   // 圖片路徑（note 用）
 }) => { id: string; }
 
 // 標記記憶
@@ -622,6 +682,27 @@ memory = { command = "npx", args = ["@memory-hub/mcp-bridge", "--daemon-url", "h
     }
   }
 }
+```
+
+**Fairy (Telegram Bot)**
+
+Fairy 以 MCP Client 身份連線 Memory Daemon。在 Fairy 專案中需要：
+
+1. 安裝 `@modelcontextprotocol/sdk`
+2. 在 `src/mcp/client.ts` 建立 MCP client 連線 `http://localhost:19823`
+3. 在 `src/ai/session.ts` 的 tools 陣列中註冊 `memory_search` / `memory_put` / `memory_get`
+4. Fairy 的 AI 即可自主決定何時查/存記憶
+
+Fairy 的典型使用流程：
+```text
+使用者: "幫我記住這個 https://github.com/anthropics/claude-code"
+  → Fairy 擷取 URL 內容（標題 + 摘要）
+  → Fairy 呼叫 memory_put(text=摘要, kind="bookmark", source_url=URL, importance=0.6)
+  → Fairy 回覆「已記住！」
+
+使用者: "我之前存過什麼 GitHub 專案？"
+  → Fairy 呼叫 memory_search(query="GitHub 專案", kinds=["bookmark"])
+  → 回傳 L2 摘要列表
 ```
 
 ### 8.3 Skill / Instructions 薄提示層
@@ -710,7 +791,16 @@ When the user asks about prior work, preferences, decisions, environments, or on
 - [ ] memory_pin / memory_forget / memory_feedback
 - [ ] sync_runs 審計日誌
 
-### Phase 4：多 Agent 部署（1 週）
+### Phase 4：Fairy 整合（1-2 週）
+
+- [ ] Fairy 專案新增 MCP client（連線 Memory Daemon）
+- [ ] Fairy 註冊 memory_search / memory_put / memory_get 為 AI tools
+- [ ] Fairy 新增 URL 內容擷取（`@mozilla/readability` + `linkedom`）
+- [ ] Fairy 新增圖片處理（photo handler + Vision API 描述）
+- [ ] Fairy 新增 bookmark / note / todo 類型的記憶寫入
+- [ ] 測試：Telegram 傳連結 → 自動擷取 → 存入記憶 → 可被其他 Agent 搜到
+
+### Phase 5：多 Agent 部署（1 週）
 
 - [ ] 各 Agent MCP 設定檔自動生成（`memory-hub install`）
 - [ ] 各 Agent skill / instructions 範本
@@ -729,7 +819,8 @@ When the user asks about prior work, preferences, decisions, environments, or on
 | Fuzzy Search | RapidFuzz fallback | 向量替代 | trigram rerank | **FTS5 候選集上做 fuzzy rerank** |
 | 漸進揭露 | L1/L2/L3 | 無 | memory_search + memory_get | **L1/L2/L3 明確分層** |
 | 遺忘策略 | 門檻式刪除 | GC 閾值刪除 | 階段式降權 | **階段式降權（最佳）** |
-| 現有方案研究 | 無 | 無 | 無 | **Memorix / mcp-memory-service / OpenClaw 深度分析** |
+| Fairy 整合 | 無 | 無 | 無 | **MCP client + URL 擷取 + 圖片處理** |
+| 現有方案研究 | 無 | 無 | 無 | **Memorix / mcp-memory-service / OpenClaw / Fairy 深度分析** |
 | 實機路徑驗證 | 無 | 無 | 有 | **有** |
 
 本提案的核心改進：
@@ -737,13 +828,15 @@ When the user asks about prior work, preferences, decisions, environments, or on
 2. **三層漸進揭露**有明確 token 預算（結合 Memorix 的 ~10x 節省實證）
 3. **Fuzzy 只做 rerank 不做主索引**（避免全文 fuzzy 的效能陷阱）
 4. **階段式遺忘**保護重要記憶（codex.md 的 active→cooling→archived→deleted 是最佳模型）
-5. **綜合了三份提案與深度研究的最佳實踐**
+5. **Fairy 整合**讓記憶系統不只服務 coding Agent，也成為個人知識管理中樞（取代 Heptabase / Telegram Saved Messages）
+6. **多媒體記憶**支援 URL 書籤、圖片描述、待辦事項等非程式碼記憶類型
 
 ---
 
 ## 13. 研究來源
 
 ### 參考專案
+- Fairy Telegram Bot: `reference/Fairy/src/memory/`, `reference/Fairy/src/telegram/bot.ts`, `reference/Fairy/doc/todolist.md`
 - OpenClaw memory system: `reference/openclaw/src/memory/`, `reference/openclaw/docs/concepts/memory.md`
 - [Memorix](https://github.com/AVIDS2/memorix) — 9 agent 支援、漸進揭露、零依賴
 - [mcp-memory-service](https://github.com/doobidoo/mcp-memory-service) — SQLite-vec 混合搜尋、知識圖譜
